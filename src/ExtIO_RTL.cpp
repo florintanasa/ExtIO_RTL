@@ -1289,6 +1289,7 @@ void LIBRTL_API EXTIO_CALL CloseHW()
   SDRLOG(extHw_MSG_DEBUG, "CloseHW()");
   ThreadStreamToSDR = false;
   Stop_RX_Thread();
+  Stop_ConnCheck_Thread();
   close_rtl_device();
   DestroyGUI();
 }

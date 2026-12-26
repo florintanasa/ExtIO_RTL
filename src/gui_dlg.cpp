@@ -995,4 +995,7 @@ INT_PTR CALLBACK MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lPar
   return FALSE;
 }
 
+#else
+void CreateGUI() { retrieve_devices(); }
+void DestroyGUI() {}
 #endif
