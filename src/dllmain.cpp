@@ -1,3 +1,4 @@
+#ifdef _WIN32
 // dllmain.cpp : Defines the entry point for the DLL application.
 #include <windows.h>
 
@@ -19,3 +20,5 @@ BOOL APIENTRY DllMain(HMODULE hModule,
   }
   return TRUE;
 }
+
+#endif

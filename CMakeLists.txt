@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.2.0)
+cmake_minimum_required(VERSION 3.5)
 # required to enable MSVC_RUNTIME_LIBRARY
 cmake_policy(SET CMP0091 NEW)
 # set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
@@ -12,9 +12,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif(NOT CMAKE_BUILD_TYPE)
 message(STATUS "Build type: " ${CMAKE_BUILD_TYPE} " - Version: " ${VERSION} " / " ${LIBVER})
 
-if (NOT MSVC)
-    message(ERROR "CMakeLists.txt does only support the MSVC compiler")
-endif()
+
 
 
 # allow overriding cmake options with standard variables - from a project including this one
@@ -44,17 +42,21 @@ if (WIN32)
         set( LIBUSB_LIBRARIES  libusb_static )
     endif()
 else()
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(THREADS_PREFER_PTHREAD_FLAG ON)
     find_package(Threads REQUIRED)
-    set( EXTIO_THREAD_LIB Threads::Threads )
+    set(EXTIO_THREAD_LIB Threads::Threads)
 
-    set( EXTIO_USB_LIB libusb )
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBUSB REQUIRED libusb-1.0)
+    include_directories(${LIBUSB_INCLUDE_DIRS})
+    set(EXTIO_USB_LIB ${LIBUSB_LIBRARIES})
 endif()
 
 add_subdirectory(librtlsdr)
 
 
-add_library(ExtIO_RTL SHARED EXCLUDE_FROM_ALL
+add_library(ExtIO_RTL SHARED
     src/control_tcp.cpp
     src/control.h
     src/ExtIO_RTL.cpp
@@ -74,7 +76,11 @@ add_library(ExtIO_RTL SHARED EXCLUDE_FROM_ALL
     src/gui_dlg.h
 )
 
-set_target_properties(ExtIO_RTL PROPERTIES PREFIX "")
+if(WIN32)
+    set_target_properties(ExtIO_RTL PROPERTIES PREFIX "")
+else()
+    set_target_properties(ExtIO_RTL PROPERTIES OUTPUT_NAME "extio_rtl")
+endif()
 set_property(TARGET ExtIO_RTL PROPERTY CXX_STANDARD 17)
 set_property(TARGET ExtIO_RTL PROPERTY CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(ExtIO_RTL PUBLIC _CRT_SECURE_NO_WARNINGS)
@@ -115,6 +121,7 @@ set(RTLTOOLS "${RTLTOOLS};rtl_fm")
 set(RTLTOOLS "${RTLTOOLS};rtl_ir;rtl_adsb;rtl_power")
 set(RTLTOOLS "${RTLTOOLS};rtl_raw2wav;rtl_wavestat;rtl_wavestream")
 
+if (WIN32)
 if (MSVC)
     # override tools' MSVC_RUNTIME_LIBRARY and define _CRT_SECURE_NO_WARNINGS
     set_property(TARGET convenience_static PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -133,3 +140,7 @@ endforeach()
 add_custom_target(rtl_tools
   DEPENDS ${RTLTOOLS}
 )
+
+else()
+    install(TARGETS ExtIO_RTL LIBRARY DESTINATION lib)
+endif()

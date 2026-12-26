@@ -1,9 +1,18 @@
 
 #include "config_file.h"
 
+#include <utility>
 #include <toml++/toml.h>
 
+#ifdef _WIN32
 #include <shlobj_core.h>
+#else
+#include <cstdlib>
+#include <limits.h>
+#ifndef MAX_PATH
+#define MAX_PATH PATH_MAX
+#endif
+#endif
 
 #include <vector>
 #include <fstream>
@@ -378,6 +387,7 @@ const char* init_toml_config()
   strncpy(confFile, config_fn, MAX_PATH + MAX_PATH - 1);
   confFile[MAX_PATH + MAX_PATH - 1] = 0;
   const char* fn = confFile;
+#ifdef _WIN32
   // prepend GetUserProfileDirectoryA() to config_fn ?
   if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_PROFILE, NULL, 0, confFile)))
   {
@@ -386,6 +396,13 @@ const char* init_toml_config()
     confFile[MAX_PATH + MAX_PATH - 1] = 0;
     fn = confFile;
   }
+#else
+  if (const char* home = std::getenv("HOME"))
+  {
+    snprintf(confFile, sizeof(confFile), "%s/%s", home, config_fn);
+    fn = confFile;
+  }
+#endif
 
   FILE* f = fopen(fn, "r");
   if (!f)

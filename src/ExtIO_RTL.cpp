@@ -35,6 +35,9 @@
 #include "ExtIO_RTL.h"
 
 #include <atomic>
+#include <thread>
+#include <chrono>
+#include <cstring>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -118,8 +121,10 @@ std::atomic_bool terminate_RX_Thread = false;
 std::atomic_bool terminate_ConnCheck_Thread = false;
 std::atomic_bool ThreadStreamToSDR = false;
 static bool GUIDebugConnection = false;
-static volatile HANDLE RX_thread_handle = INVALID_HANDLE_VALUE;
-static volatile HANDLE ConnCheck_thread_handle = INVALID_HANDLE_VALUE;
+static std::thread RX_thread_obj;
+static std::atomic_bool RX_thread_running{false};
+static std::thread ConnCheck_thread_obj;
+static std::atomic_bool ConnCheck_thread_running{false};
 
 void RX_ThreadProc(void* param);
 int Start_RX_Thread();
@@ -146,7 +151,9 @@ pfnExtIOCallback gpfnExtIOCallbackPtr = NULL;
 } while (0)
 
 
+#ifdef HAS_WIN_GUI_DLG
 static HWND h_dialog = NULL;
+#endif
 
 static bool isR82XX()
 {
@@ -204,8 +211,8 @@ bool  LIBRTL_API EXTIO_CALL InitHW(char* name, char* model, int& type)
   }
   update_band_text.store(true);
 
-  strcpy_s(name, 63, "Realtek");
-  strcpy_s(model, 15, "RTL2832U-SDR");
+  std::strncpy(name, "Realtek", 63);
+  std::strncpy(model, "RTL2832U-SDR", 15);
   name[63] = 0;
   model[15] = 0;
 
@@ -221,7 +228,7 @@ bool  LIBRTL_API EXTIO_CALL InitHW(char* name, char* model, int& type)
   }
 
   type = extHWtype;
-  return TRUE;
+  return true;
 }
 
 extern "C"
@@ -1339,12 +1346,13 @@ static CallbackContext cb_ctx;
 
 int Start_RX_Thread()
 {
-  //If already running, exit
-  if (RX_thread_handle != INVALID_HANDLE_VALUE)
+  if (RX_thread_running.load())
   {
     SDRLOG(extHw_MSG_ERROR, "Start_RX_Thread(): Error thread still running!");
-    return 0;   // all fine
+    return 0;
   }
+  if (RX_thread_obj.joinable())
+    RX_thread_obj.join();
 
   terminate_RX_Thread = false;
 
@@ -1355,7 +1363,7 @@ int Start_RX_Thread()
       pcm16_buf[k] = new (std::nothrow) int16_t[MAX_BUFFER_LEN + 1024];
       if (pcm16_buf[k] == 0)
       {
-        MessageBox(NULL, TEXT("Couldn't Allocate Sample Buffer!"), TEXT("Error!"), MB_OK | MB_ICONERROR);
+        SDRLOG(extHw_MSG_ERROR, "Couldn't Allocate Sample Buffer!");
         return -1;
       }
     }
@@ -1364,14 +1372,13 @@ int Start_RX_Thread()
       rcvBuf[k] = new (std::nothrow) uint8_t[MAX_BUFFER_LEN + 1024];
       if (rcvBuf[k] == 0)
       {
-        MessageBox(NULL, TEXT("Couldn't Allocate Sample Buffers!"), TEXT("Error!"), MB_OK | MB_ICONERROR);
+        SDRLOG(extHw_MSG_ERROR, "Couldn't Allocate Sample Buffers!");
         return -1;
       }
     }
     rcvBufsAllocated = true;
   }
 
-  // Reset endpoint
   if (rtlsdr_reset_buffer(RtlSdrDev) < 0)
   {
     SDRLOG(extHw_MSG_ERROR, "Start_RX_Thread(): Error at rtlsdr_reset_buffer()");
@@ -1381,14 +1388,8 @@ int Start_RX_Thread()
   cb_ctx.reset();
 
   SDRLOG(extHw_MSG_DEBUG, "Starting ASYNC receive thread ..");
-  RX_thread_handle = (HANDLE)_beginthread(RX_ThreadProc, 0, NULL);
-  if (RX_thread_handle == INVALID_HANDLE_VALUE)
-  {
-    SDRLOG(extHw_MSG_ERROR, "Start_RX_Thread(): Error at _beginthread()");
-    return -1;  // ERROR
-  }
-
-  //SetThreadPriority(RX_thread_handle, THREAD_PRIORITY_TIME_CRITICAL);
+  RX_thread_running = true;
+  RX_thread_obj = std::thread(RX_ThreadProc, nullptr);
   return 0;
 }
 
@@ -1417,10 +1418,9 @@ static void RtlSdrCallback(unsigned char* buf, uint32_t len, void* ctx)
     }
     gpfnExtIOCallbackPtr(n_samples_per_block, 0, 0, short_ptr);
   }
-  else // if (extHWtype == exthwUSBdataU8)
+  else
   {
     uint8_t* pcm8_buf = rcvBuf[c.receiveBufferIdx];
-    const unsigned char* char_ptr = buf;
     ++c.receiveBufferIdx;
     if (c.receiveBufferIdx >= NUM_BUFFERS_BEFORE_CALLBACK + 1)
       c.receiveBufferIdx = 0;
@@ -1439,21 +1439,20 @@ int Stop_RX_Thread()
 {
   terminate_RX_Thread = true;
   SDRLOG(extHw_MSG_DEBUG, "Stopping ASYNC receive thread with rtlsdr_cancel_async() ..");
-  rtlsdr_cancel_async(RtlSdrDev);
-  if (RX_thread_handle == INVALID_HANDLE_VALUE)
-    return 0;
-  WaitForSingleObject(RX_thread_handle, INFINITE);
+  if (RtlSdrDev)
+    rtlsdr_cancel_async(RtlSdrDev);
+  if (RX_thread_obj.joinable())
+    RX_thread_obj.join();
+  RX_thread_running = false;
   SDRLOG(extHw_MSG_DEBUG, "Stop_RX_Thread(): thread() stopped successfully");
-  RX_thread_handle = INVALID_HANDLE_VALUE;
   return 0;
 }
 
-
 void RX_ThreadProc(void* p)
 {
+  (void)p;
   char acMsg[256];
   SDRLG(extHw_MSG_DEBUG, "RX_ThreadProc() with device handle 0x%p", RtlSdrDev);
-  // Blocks until rtlsdr_cancel_async() is called
   int r = rtlsdr_read_async(
     RtlSdrDev,
     (rtlsdr_read_async_cb_t)&RtlSdrCallback,
@@ -1462,7 +1461,7 @@ void RX_ThreadProc(void* p)
     buffer_len.load()
   );
 
-  RX_thread_handle = INVALID_HANDLE_VALUE;
+  RX_thread_running = false;
 
   if (terminate_RX_Thread.load())
     SDRLOG(extHw_MSG_DEBUG, "RX_ThreadProc(): rtlsdr_read_async() finished. Finishing thread.");
@@ -1474,56 +1473,46 @@ void RX_ThreadProc(void* p)
   }
 
   terminate_RX_Thread = true;
-  SDRLOG(extHw_MSG_DEBUG, "Stopping ASYNC receive thread with rtlsdr_cancel_async() ..");
-
-  _endthread();
 }
-
 
 int Start_ConnCheck_Thread()
 {
-  //If already running, exit
-  if (ConnCheck_thread_handle != INVALID_HANDLE_VALUE)
+  if (ConnCheck_thread_running.load())
   {
     SDRLOG(extHw_MSG_ERROR, "Start_ConnCheck_Thread(): Error thread still running!");
-    return 0;   // all fine
+    return 0;
   }
+  if (ConnCheck_thread_obj.joinable())
+    ConnCheck_thread_obj.join();
 
   terminate_ConnCheck_Thread = false;
-
   SDRLOG(extHw_MSG_DEBUG, "Starting ConnCheck thread ..");
-  ConnCheck_thread_handle = (HANDLE)_beginthread(ConnCheck_ThreadProc, 0, NULL);
-  if (ConnCheck_thread_handle == INVALID_HANDLE_VALUE)
-  {
-    SDRLOG(extHw_MSG_ERROR, "Start_ConnCheck_Thread(): Error at _beginthread()");
-    return -1;  // ERROR
-  }
-
+  ConnCheck_thread_running = true;
+  ConnCheck_thread_obj = std::thread(ConnCheck_ThreadProc, nullptr);
   return 0;
 }
-
 
 int Stop_ConnCheck_Thread()
 {
   terminate_ConnCheck_Thread = true;
   SDRLOG(extHw_MSG_DEBUG, "Stopping ConnCheck thread  ..");
-  if (ConnCheck_thread_handle == INVALID_HANDLE_VALUE)
-    return 0;
-  WaitForSingleObject(ConnCheck_thread_handle, INFINITE);
+  if (ConnCheck_thread_obj.joinable() && ConnCheck_thread_obj.get_id() != std::this_thread::get_id())
+    ConnCheck_thread_obj.join();
+  ConnCheck_thread_running = false;
   SDRLOG(extHw_MSG_DEBUG, "Stop_ConnCheck_Thread(): thread() stopped successfully");
-  ConnCheck_thread_handle = INVALID_HANDLE_VALUE;
   return 0;
 }
 
 void ConnCheck_ThreadProc(void* param)
 {
+  (void)param;
   char acMsg[256];
   SDRLG(extHw_MSG_DEBUG, "ConnCheck_ThreadProc() with device handle 0x%p", RtlSdrDev);
   int counter = 0;
 
   while (RtlSdrDev && !terminate_ConnCheck_Thread.load())
   {
-    Sleep(100);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
     if (terminate_ConnCheck_Thread.load())
       break;
     if (++counter <= 5)
@@ -1537,8 +1526,6 @@ void ConnCheck_ThreadProc(void* param)
     }
   }
 
-  ConnCheck_thread_handle = INVALID_HANDLE_VALUE;
+  ConnCheck_thread_running = false;
   SDRLOG(extHw_MSG_DEBUG, "ConnCheck_ThreadProc() finished. Finishing thread.");
-  _endthread();
 }
-
