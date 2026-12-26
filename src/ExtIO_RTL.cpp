@@ -111,8 +111,8 @@ std::atomic_int64_t retune_value = 0;
 std::atomic_int retune_counter = 0;
 std::atomic_bool retune_freq = false;
 
-std::atomic_int bufferSizeIdx = 6;// 64 kBytes
-std::atomic_int buffer_len = buffer_sizes[6] * 1024;
+std::atomic_int bufferSizeIdx = 4;// 64 kBytes
+std::atomic_int buffer_len = buffer_sizes[4] * 1024;
 
 static int HDSDR_AGC = 2;
 
