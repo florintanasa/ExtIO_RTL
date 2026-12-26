@@ -1483,19 +1483,11 @@ static void RtlSdrCallback(unsigned char* buf, uint32_t len, void* ctx)
 int Stop_RX_Thread()
 {
   terminate_RX_Thread = true;
-  SDRLOG(extHw_MSG_DEBUG, "Stopping ASYNC receive thread with rtlsdr_cancel_async() ..");
   if (RtlSdrDev)
     rtlsdr_cancel_async(RtlSdrDev);
-  for (int i = 0; i < 30 && RX_thread_running.load(); ++i)
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  if (RX_thread_obj.joinable()) {
-    if (!RX_thread_running.load())
-      RX_thread_obj.join();
-    else
-      RX_thread_obj.detach();
-  }
+  if (RX_thread_obj.joinable())
+    RX_thread_obj.join();
   RX_thread_running = false;
-  SDRLOG(extHw_MSG_DEBUG, "Stop_RX_Thread(): thread() stopped successfully");
   return 0;
 }
 
