@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <thread>
+#include <mutex>
 #include <chrono>
 #include <cstring>
 #include <stdint.h>
@@ -137,16 +138,24 @@ int Stop_ConnCheck_Thread();
 
 /* ExtIO Callback */
 pfnExtIOCallback gpfnExtIOCallbackPtr = NULL;
+static std::mutex g_extio_cb_mtx;
+static std::atomic_bool g_extio_closing{false};
 
-// error message, with "const char*" in IQdata,
-//   intended for a log file  AND  a message box
-#define SDRLOG( A, TEXT ) do { if ( gpfnExtIOCallbackPtr ) gpfnExtIOCallbackPtr(-1, A, 0, TEXT ); } while (0)
+static inline void safe_extio_cb(int cnt, int status, float offs, void* data) {
+  if (g_extio_closing.load() || !gpfnExtIOCallbackPtr)
+    return;
+  std::lock_guard<std::mutex> lk(g_extio_cb_mtx);
+  if (!g_extio_closing.load() && gpfnExtIOCallbackPtr)
+    gpfnExtIOCallbackPtr(cnt, status, offs, data);
+}
+
+#define SDRLOG( A, TEXT ) do { safe_extio_cb(-1, A, 0, (void*)(TEXT) ); } while (0)
 
 #define SDRLG( A, TEXT, ...) do { \
-  if ( gpfnExtIOCallbackPtr ) { \
+  if ( !g_extio_closing.load() && gpfnExtIOCallbackPtr ) { \
     snprintf(acMsg, 255, TEXT, __VA_ARGS__); \
     acMsg[255] = 0; \
-    gpfnExtIOCallbackPtr(-1, A, 0, acMsg ); \
+    safe_extio_cb(-1, A, 0, acMsg ); \
   } \
 } while (0)
 
@@ -241,6 +250,7 @@ int LIBRTL_API EXTIO_CALL GetStatus()
 extern "C"
 bool  LIBRTL_API EXTIO_CALL OpenHW()
 {
+  g_extio_closing = false;
   SDRLOG(extHw_MSG_DEBUG, "OpenHW()");
   CreateGUI();
 
@@ -257,7 +267,9 @@ bool  LIBRTL_API EXTIO_CALL OpenHW()
   }
   post_update_gui_init();  // post_update_gui_fields();
 
+#ifdef HAS_WIN_GUI_DLG
   Start_ConnCheck_Thread();
+#endif
 
   return true;
 }
@@ -1280,18 +1292,23 @@ void LIBRTL_API EXTIO_CALL StopHW()
   ThreadStreamToSDR = false;
   Stop_RX_Thread();
   EnableGUIControlsAtStop();
+#ifdef HAS_WIN_GUI_DLG
   Start_ConnCheck_Thread();
+#endif
 }
 
 extern "C"
 void LIBRTL_API EXTIO_CALL CloseHW()
 {
-  SDRLOG(extHw_MSG_DEBUG, "CloseHW()");
+  g_extio_closing = true;
+  pfnExtIOCallback saved_cb = gpfnExtIOCallbackPtr;
+  gpfnExtIOCallbackPtr = nullptr;
   ThreadStreamToSDR = false;
   Stop_RX_Thread();
   Stop_ConnCheck_Thread();
   close_rtl_device();
   DestroyGUI();
+  gpfnExtIOCallbackPtr = saved_cb;
 }
 
 
@@ -1344,6 +1361,33 @@ struct CallbackContext
 
 static CallbackContext cb_ctx;
 
+
+
+extern "C"
+int LIBRTL_API EXTIO_CALL SetHWSR(long rate)
+{
+  if (rate < 225000)
+    return 0;
+  int idx = nearestSrateIdx(int(rate));
+  if (idx != nxt.srate_idx.load())
+    ExtIoSetSrate(idx);
+  return 0;
+}
+
+extern "C"
+void LIBRTL_API EXTIO_CALL SetRFGain(int gain_db)
+{
+  if (n_rf_gains > 0 && rf_gains) {
+    int idx = nearestGainIdx(gain_db * 10, rf_gains, n_rf_gains);
+    SetAttenuator(idx);
+  }
+}
+
+extern "C"
+int LIBRTL_API EXTIO_CALL GetRFGain()
+{
+  return nxt.rf_gain.load() / 10;
+}
 
 int Start_RX_Thread()
 {
@@ -1417,7 +1461,7 @@ static void RtlSdrCallback(unsigned char* buf, uint32_t len, void* ctx)
       snprintf(c.acMsg, 255, "Callback() with %d raw 16 bit I/Q pairs", n_samples_per_block);
       SDRLOG(extHw_MSG_DEBUG, c.acMsg);
     }
-    gpfnExtIOCallbackPtr(n_samples_per_block, 0, 0, short_ptr);
+    safe_extio_cb(n_samples_per_block, 0, 0, short_ptr);
   }
   else
   {
@@ -1432,7 +1476,7 @@ static void RtlSdrCallback(unsigned char* buf, uint32_t len, void* ctx)
       snprintf(c.acMsg, 255, "Callback() with %d raw 8 Bit I/Q pairs", n_samples_per_block);
       SDRLOG(extHw_MSG_DEBUG, c.acMsg);
     }
-    gpfnExtIOCallbackPtr(n_samples_per_block, 0, 0, pcm8_buf);
+    safe_extio_cb(n_samples_per_block, 0, 0, pcm8_buf);
   }
 }
 
@@ -1442,8 +1486,14 @@ int Stop_RX_Thread()
   SDRLOG(extHw_MSG_DEBUG, "Stopping ASYNC receive thread with rtlsdr_cancel_async() ..");
   if (RtlSdrDev)
     rtlsdr_cancel_async(RtlSdrDev);
-  if (RX_thread_obj.joinable())
-    RX_thread_obj.join();
+  for (int i = 0; i < 30 && RX_thread_running.load(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  if (RX_thread_obj.joinable()) {
+    if (!RX_thread_running.load())
+      RX_thread_obj.join();
+    else
+      RX_thread_obj.detach();
+  }
   RX_thread_running = false;
   SDRLOG(extHw_MSG_DEBUG, "Stop_RX_Thread(): thread() stopped successfully");
   return 0;
